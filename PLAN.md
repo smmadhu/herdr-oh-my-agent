@@ -1,9 +1,11 @@
 # herdr-oh-my: subagent visibility plugin for Herdr + OpenCode + oh-my-openagent
 
-Plan of record, 2026-07-31. Sources: `~/personal/repos/herdr` (v0.7.5 source),
-`~/personal/repos/oh-my-openagent` (v4.19.3 source), herdr.dev docs, omo.dev docs,
-`~/repos/system/workspace/ai/HANDOFF-agent-tabs.md`,
-`~/repos/personal/opencode/herdr-subagent-status/HANDOFF.md`.
+Plan of record, 2026-07-31. Sources: Herdr v0.7.5 source, oh-my-openagent
+v4.19.3 source, herdr.dev docs, omo.dev docs, and prior handoff notes.
+
+> Historical design notes from the original OpenCode v1 implementation. The
+> current OpenCode v2 implementation and configuration are documented in
+> [README.md](README.md).
 
 ## The discovery that changes the old plan
 
