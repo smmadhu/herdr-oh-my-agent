@@ -22,7 +22,9 @@ Key facts you should not re-derive:
   `PluginContext.session.get`). It also runs inside OpenCode v2's shared
   background server, which may not inherit `HERDR_PANE_ID`. The plugin resolves
   the orchestrator Herdr pane by matching the parent session id in
-  `herdr pane list` (falling back to `HERDR_PANE_ID`/`HERDR_WORKSPACE_ID`).
+  `herdr pane list`. The inherited `HERDR_PANE_ID` names whichever pane
+  started the shared server, so it is only trusted when that pane runs an
+  OpenCode without a reported session in the same directory.
   It no-ops when no matching Herdr pane exists or the herdr binary fails.
 - All `herdr` CLI calls are wrapped in a 5s timeout and swallow failures by
   design; the debug log is the only place failures surface.
@@ -38,8 +40,9 @@ Key facts you should not re-derive:
 3. **Always back up `opencode.json` before modifying it.** The provided
    `scripts/register-opencode-plugin.mjs` does this automatically — prefer it
    over hand-editing. Some real-world configs are not strictly parseable JSON
-   (comments, embedded control characters); the script handles that with a
-   textual splice fallback. Do not naively parse-and-rewrite the file.
+   (comments, embedded control characters); the script edits only the `plugin`
+   array, verifies the result before writing, and replaces other checkouts of
+   this plugin (two copies would open two panes per subagent). Do not naively parse-and-rewrite the file.
 
 ## Install procedure
 
@@ -47,9 +50,8 @@ Key facts you should not re-derive:
 # 1. Dependencies for the OpenCode plugin
 bun install --cwd packages/herdr-subagent-panes
 
-# 2. Sanity: typecheck must pass
-cd packages/herdr-subagent-panes && bunx tsc --noEmit --strict --target es2022 \
-  --moduleResolution bundler --module esnext --lib es2022,dom --types bun index.ts
+# 2. Sanity: typecheck and tests must pass
+(cd packages/herdr-subagent-panes && bun run typecheck && bun test)
 
 # 3. Register in opencode.json (idempotent, takes a backup)
 bun scripts/register-opencode-plugin.mjs
@@ -62,18 +64,18 @@ step 3 is the manifest action
 `smmadhu.herdr-oh-my-agent.register`.
 
 Registration honors `OPENCODE_CONFIG`; otherwise it edits
-`~/.config/opencode/opencode.json`. A restart of opencode is required —
+`~/.config/opencode/opencode.json` (or an existing `opencode.jsonc`). A restart of opencode is required —
 plugins load at startup only.
 
 ## Configuration surface
 
-Environment variables read once when opencode starts (full table in
-README.md): `HERDR_SUBAGENT_PANES`, `HERDR_SUBAGENT_PLACEMENT` (split|tab),
-`HERDR_SUBAGENT_DIRECTION` (down|right, default down), `HERDR_SUBAGENT_RATIO`,
-`HERDR_SUBAGENT_MAX_STACK` (default 2; overflow opens tabs),
-`HERDR_SUBAGENT_LIFECYCLE` (keep|close_on_done, default close_on_done),
-`HERDR_SUBAGENT_MAX_PANES`, optional `OPENCODE_SERVER`, optional
-`HERDR_BIN_PATH`.
+Settings come from `~/.config/herdr-subagent-panes/config.json`, then
+`.herdr-subagent-panes.json` in the project, then environment variables (full
+table in README.md). Files are re-read for every subagent. Environment
+variables are those of the shared OpenCode server process, so they only change
+when that server restarts; prefer the file. `OPENCODE_SERVER` and
+`HERDR_BIN_PATH` are environment-only on purpose: project files may come from
+an untrusted checkout.
 
 OpenCode v2 uses its shared background service by default, so no port
 configuration is needed. The new pane runs `opencode mini --session <child>` in the child directory;
@@ -87,10 +89,10 @@ instance still holds the port.
 1. Confirm registration: the absolute path of `packages/herdr-subagent-panes`
    appears in the `plugin` array of the opencode config.
 2. Have the user (or a Herdr-hosted agent) restart opencode inside a Herdr
-   pane: `HERDR_SUBAGENT_PLACEMENT=tab opencode`.
+   pane.
 3. Check the decision log:
    `cat ~/.local/share/herdr-subagent-panes/plugin.log`
-   - `active: pane=… …` → loaded and armed. Proceed.
+   - `active: dir=… config=…` → loaded and armed (once per directory). Proceed.
    - `loaded but disabled: HERDR_SUBAGENT_PANES=0` → disabled by configuration.
    - `skip …: no Herdr pane found for parent session …` → the orchestrator's
      Herdr pane could not be resolved (run OpenCode inside a Herdr pane and
@@ -101,9 +103,9 @@ instance still holds the port.
    "Delegate to the oracle subagent: read README.md and give a one-paragraph
    assessment of its structure."
 5. Expected log sequence:
-   `event session.created: id=ses_… parentID=ses_…` → `mirroring ses_…` →
-   `spawned pane <pane-id> (agent=oracle)`, and a pane/tab appears in Herdr.
-   `parentID=none` means the prompt did not delegate — pick a stronger prompt,
+   `child session ses_… parentID=ses_…` →
+   `spawned pane <pane-id> for ses_… (agent=omo-oracle, host=…)`, and a
+   pane/tab appears in Herdr. No `child session` line means the prompt did not delegate — pick a stronger prompt,
    not a different plugin configuration.
 6. Failure lines carry the exact cause: `herdr exit <code> … :: <stderr>`,
    `herdr timeout`, `no Herdr pane found for parent session …`, or
@@ -114,7 +116,11 @@ instance still holds the port.
 
 | Path | Purpose |
 |---|---|
-| `packages/herdr-subagent-panes/index.ts` | The entire OpenCode plugin (single file) |
+| `packages/herdr-subagent-panes/index.ts` | Plugin entry: guards, event subscription |
+| `packages/herdr-subagent-panes/src/mirrors.ts` | Pane lifecycle: open, report, close, recover |
+| `packages/herdr-subagent-panes/src/layout.ts` | Pane placement: stacks, overflow tabs, ratios |
+| `packages/herdr-subagent-panes/src/{config,events,herdr,log,store}.ts` | Settings, event mapping, CLI wrapper, log, on-disk records |
+| `packages/herdr-subagent-panes/test/` | Tests, run against an in-memory Herdr |
 | `packages/herdr-subagent-panes/README.md` | Plugin-level docs |
 | `scripts/register-opencode-plugin.mjs` | Safe opencode.json registration/unregistration |
 | `herdr-plugin.toml` | Herdr manifest: build + register/unregister actions |
@@ -127,12 +133,13 @@ instance still holds the port.
   never be able to fail because of this plugin.
 - Log every new decision path via the existing `log()` helper; the log file is
   the only observable surface when things go wrong.
-- After changes: re-run the typecheck command above, then the smoke test:
-  `HERDR_SUBAGENT_PANES=0 bun -e 'const m = await import("./index.ts");
-  console.log(m.default.id, typeof m.default.setup)'`
-  — must print `herdr.subagent-panes function`. Also test in an isolated
-  temporary HOME against a fake `herdr` binary: load the plugin via
-  `opencode serve`, create a child session with `parentID`, and confirm
-  `pane list` → `pane split` → `pane run` (`opencode mini --session ...`).
+- Never close a pane without the ownership check (`owns` in `mirrors.ts`): pane
+  ids can outlive this plugin's knowledge of them, and a wrong close destroys
+  the user's work.
+- After changes run `bun run typecheck` and `bun test` in
+  `packages/herdr-subagent-panes`. Cover new lifecycle paths in
+  `test/mirrors.test.ts`; `test/fake-herdr.ts` stands in for Herdr. For an
+  end-to-end check use a separate `HOME`, `HERDR_SOCKET_PATH` and OpenCode
+  server port, never the user's live ones.
 - Version bumps go in both `packages/herdr-subagent-panes/package.json` and
   `herdr-plugin.toml`.

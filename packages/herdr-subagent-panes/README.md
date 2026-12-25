@@ -32,8 +32,9 @@ install/verify procedures.
   export `{ id, setup }`, `PluginContext.event.subscribe`, and
   `PluginContext.session.get`).
 - A Herdr-managed pane running the orchestrator session. The host pane is
-  resolved from `herdr pane list` by the parent OpenCode session id, with
-  `HERDR_PANE_ID`/`HERDR_WORKSPACE_ID` used as a fallback when present. This
+  resolved from `herdr pane list` by the parent OpenCode session id. `HERDR_PANE_ID` is
+  only used when that pane runs an OpenCode that reports no session in the
+  parent's directory. This
   keeps the plugin working inside OpenCode v2's shared background server,
   which may not inherit pane environment variables.
 - `herdr` on PATH inside the server process (or set `HERDR_BIN_PATH`).
@@ -53,24 +54,9 @@ Or add this directory's absolute path to the `plugin` array of your
 `opencode.json` manually. Restart opencode afterwards — plugins load at
 startup only.
 
-## Configuration (env vars, read at plugin load)
+## Configuration
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `HERDR_SUBAGENT_PANES` | `1` | `0` disables entirely |
-| `HERDR_SUBAGENT_PLACEMENT` | `split` | `tab` = new tab per subagent; `split` = panes stacked under the orchestrator |
-| `HERDR_SUBAGENT_DIRECTION` | `down` | `down` = subagent panes stacked below the main pane; `right` = columns beside it |
-| `HERDR_SUBAGENT_RATIO` | `0.4` | main pane's share of the first split (split placement only, `0.1`–`0.9`); subagent panes share the rest evenly |
-| `HERDR_SUBAGENT_MAX_STACK` | `2` | max subagent panes stacked in the main tab; extra subagents open in their own labeled tabs |
-| `HERDR_SUBAGENT_LIFECYCLE` | `close_on_done` | `close_on_done` closes the pane/tab when the subagent finishes; `keep` leaves it open for review |
-| `HERDR_SUBAGENT_MAX_PANES` | `8` | cap on live mirror panes per orchestrator session; closed panes are pruned automatically |
-| `OPENCODE_SERVER` | unset | optional `--server <url>` passed to the `opencode` command in the new pane |
-| `HERDR_BIN_PATH` | `herdr` on PATH | optional explicit path to the `herdr` executable |
-
-With the default `close_on_done`, panes close automatically when the subagent
-finishes. Set `HERDR_SUBAGENT_LIFECYCLE=keep` to leave panes open for review;
-max-panes slots are then only freed when panes are closed or deleted, so heavy
-orchestrations may want a higher cap.
+See [Configuration](../../README.md#configuration) in the repository README.
 
 ## How it works
 
@@ -78,7 +64,8 @@ orchestrations may want a higher cap.
    (or `session.renamed` / update fetch) with a `parentID` → a subagent was
    delegated.
 2. Resolves the orchestrator's Herdr pane by matching the parent session id in
-   `herdr pane list` (falling back to `HERDR_PANE_ID`).
+   `herdr pane list`, on every delegation; nested subagents resolve through
+   their ancestors.
 3. Waits until the server can serve the child session (`session.get`).
 4. `herdr pane split` / `herdr tab create` (`--no-focus`), reads the new pane
    id from the JSON response.
@@ -96,18 +83,23 @@ orchestrations may want a higher cap.
    `parent`/`session`, title) and drives the pane's semantic status itself via
    `herdr pane report-agent` from the child session's execution/permission/form
    events (`working`, `blocked`, `idle`); an explicit resume command is
-   attached for Herdr session restore.
+   attached for Herdr session restore. Failures show as `idle` with the state
+   label `failed`.
 7. `session.idle`/`session.deleted` / execution finished → pane closes per
-   lifecycle config (default `close_on_done`).
+   lifecycle config, after `closeDelay` seconds.
+8. Every 30 seconds: forgets panes the user closed, asks OpenCode whether
+   long-running sessions really are still running (`session.wait`), and takes
+   over panes recorded in `~/.local/share/herdr-subagent-panes/mirrors/` by a
+   server that has died. A pane is only closed if its terminal, session token,
+   or label marker (`·` + the last 6 characters of the session id) matches.
 
-All herdr calls are best-effort: 5s timeout, `.nothrow().quiet()`, failures
-never affect delegation. Every decision is appended to
+All herdr calls are best-effort with a 5s timeout; failures never affect delegation. Every decision is appended to
 `~/.local/share/herdr-subagent-panes/plugin.log`.
 
 ## Verify (inside a Herdr pane)
 
 ```bash
-HERDR_SUBAGENT_PLACEMENT=tab opencode
+opencode
 ```
 
 Then give the orchestrator a real task that delegates (e.g. "Delegate to the

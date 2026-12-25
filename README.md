@@ -20,27 +20,29 @@
 
 [oh-my-openagent](https://github.com/code-yeongyu/oh-my-openagent) (a.k.a. *oh-my-agent* / *omo*) turns [OpenCode](https://opencode.ai) into an orchestrated team: a coordinator agent (sisyphus, atlas, …) delegates work to specialist subagents (oracle, momus, explore, librarian, sisyphus-junior, …). Normally those delegations are invisible — you watch a single pane that just says "working", or you walk the session tree by hand (`Ctrl+X` + arrows) after the fact.
 
-This plugin makes the whole team visible. The moment a delegation starts, the subagent's session appears in its own Herdr pane or tab, streaming live. When it finishes, the pane stays (configurable) with the complete transcript.
+This plugin makes the whole team visible. The moment a delegation starts, the subagent's session appears in its own Herdr pane or tab, streaming live. When it finishes, the pane stays briefly so you can read the result, then closes (configurable). The session itself persists either way.
 
 > **What it is, precisely:** an OpenCode plugin, purpose-built for oh-my-openagent's delegation pattern, packaged and distributed as a Herdr plugin. The runtime logic loads inside OpenCode (that's where delegation events live); Herdr provides the panes, tabs, and agent sidebar it drives — and the `herdr plugin install` distribution channel.
 
 ## What's changed in this fork
 
 - **OpenCode v2.4.4+ support** — migrated to the v2 plugin API (`{ id, setup }`, `PluginContext.event.subscribe`, `PluginContext.session.get`) and the v2 CLI (`opencode mini --session <child>`). Works with OpenCode's shared background server and resolves the orchestrator's Herdr pane by parent session id.
-- **Vertical subagent stack by default** — subagents stack below the orchestrator (`HERDR_SUBAGENT_DIRECTION=down`, configurable `HERDR_SUBAGENT_RATIO`). Up to `HERDR_SUBAGENT_MAX_STACK` (default `2`) panes stack in the main tab; extra subagents open in their own labeled Herdr tabs.
+- **Vertical subagent stack by default** — subagents stack below the orchestrator (`HERDR_SUBAGENT_DIRECTION=down`, configurable `HERDR_SUBAGENT_RATIO`). Up to `HERDR_SUBAGENT_MAX_STACK` (default `2`) panes stack in the main tab; extra subagents share a "subagents" tab.
 - **Stable pane geometry** — chain-splitting with ratio rebalancing keeps the main pane readable instead of shrinking it on every delegation. Dead panes are pruned and the pane cap is enforced per parent session.
 - **Accurate per-subagent status in Herdr** — the plugin reports `working`, `blocked`, and `idle` states through `herdr pane report-agent` and disables Herdr's built-in TUI reporter in child panes, which otherwise reported the orchestrator's state on every subagent pane.
 - **Clean child panes** — launches `opencode mini` in the child session's directory, hides OpenCode's stale session tab strip, and avoids the full TUI's empty "Subagents" composer panel filling short stacked panes.
-- **Automatic cleanup** — `HERDR_SUBAGENT_LIFECYCLE` now defaults to `close_on_done`, closing panes/tabs when a subagent finishes. Set `keep` to leave them open for review.
+- **Automatic cleanup** — `HERDR_SUBAGENT_LIFECYCLE` now defaults to `close_on_done`, closing panes/tabs shortly after a subagent finishes (longer after a failure). Set `keep` to leave them open for review. Panes orphaned by a server or Herdr restart are cleaned up by the next server, which only ever closes panes it can prove are its own.
+- **Resumed and nested subagents** — a subagent that is resumed after its pane closed gets a new one, and subagents of subagents open beside the same orchestrator.
+- **Settings files, role filters, and failure notifications** — see [Configuration](#configuration).
 - **Deduplication and robustness** — prevents duplicate mirror panes across multiple OpenCode v2 plugin instances in the same server, and hardens Herdr CLI error handling and timeout behavior.
-- **Updated documentation and lifecycle tests** — docs reflect the v2 command/env behavior; the plugin was verified with strict typechecking and an isolated fake-Herdr harness.
+- **Updated documentation and lifecycle tests** — docs reflect the v2 command/env behavior; the test suite (`bun test`) runs against an in-memory Herdr and in CI.
 
 ## Why you'd want it
 
 - **Live visibility** — every delegation pops its own pane the second it starts; the Herdr Agents sidebar tracks each one (working → done) without you polling.
 - **Full scrollback, forever** — each pane attaches to the *real* child OpenCode session. Sessions persist on disk; scroll the entire transcript during or long after the run, or re-attach days later.
 - **Zero interference** — pure observation. Delegation semantics, model routing, and safety behavior are untouched; nothing executes twice; a failed Herdr call can never break a delegation.
-- **Panes or tabs, your call** — stack panes below the orchestrator (or beside it with `HERDR_SUBAGENT_DIRECTION=right`), or give each subagent its own tab, chosen by one env var.
+- **Panes or tabs, your call** — stack panes below the orchestrator (or beside it with `HERDR_SUBAGENT_DIRECTION=right`), or give each subagent its own tab, chosen by one setting.
 
 ## How it works
 
@@ -94,7 +96,7 @@ No port configuration needed: OpenCode v2 uses its shared background service by 
    opencode
    ```
 
-   Prefer tabs over splits? `HERDR_SUBAGENT_PLACEMENT=tab opencode`
+   Prefer tabs over splits? Put `{"placement": "tab"}` in `~/.config/herdr-subagent-panes/config.json`.
 
 4. **Delegate.** Any prompt that makes the orchestrator delegate pops a live pane per subagent. Try:
 
@@ -120,19 +122,42 @@ Or add the absolute path of `packages/herdr-subagent-panes` to the `plugin` arra
 
 ## Configuration
 
-Set env vars where you launch `opencode`:
+Settings come from, in increasing priority:
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `HERDR_SUBAGENT_PANES` | `1` | `0` disables the plugin entirely |
-| `HERDR_SUBAGENT_PLACEMENT` | `split` | `split` = panes stacked under the orchestrator; `tab` = new tab per subagent |
-| `HERDR_SUBAGENT_DIRECTION` | `down` | Split placement direction: `down` = subagent panes stacked below the main pane; `right` = columns beside it |
-| `HERDR_SUBAGENT_RATIO` | `0.4` | Main pane's share of the first split (split placement only; `0.1`–`0.9`). Subagent panes split the remaining area evenly |
-| `HERDR_SUBAGENT_MAX_STACK` | `2` | Max subagent panes stacked in the main tab (split placement). Extra subagents open in their own labeled tabs so every pane stays readable |
-| `HERDR_SUBAGENT_LIFECYCLE` | `close_on_done` | `close_on_done` closes the pane (or tab) automatically when the subagent finishes; `keep` leaves panes open for review |
-| `HERDR_SUBAGENT_MAX_PANES` | `8` | Cap on live mirror panes per orchestrator session (closed panes are pruned automatically) |
-| `OPENCODE_SERVER` | unset | Optional `--server <url>` passed to the `opencode` command in the new pane |
-| `HERDR_BIN_PATH` | `herdr` on PATH | Optional explicit path to the `herdr` executable |
+1. `~/.config/herdr-subagent-panes/config.json` — your defaults
+2. `.herdr-subagent-panes.json` in the project (nearest one up to the repository root)
+3. environment variables
+
+Files are re-read for every new subagent, so changes apply without a restart. Environment variables belong to the OpenCode **server** process: v2 shares one background server between panes, so setting them on a later `opencode` launch has no effect until that server restarts. Prefer the file.
+
+```json
+{
+  "closeDelay": 30,
+  "exclude": ["explore"],
+  "notifications": "all"
+}
+```
+
+| File key | Variable | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `HERDR_SUBAGENT_PANES` | `true` | `false` / `0` disables mirroring |
+| `placement` | `HERDR_SUBAGENT_PLACEMENT` | `split` | `split` = panes stacked by the orchestrator; `tab` = new tab per subagent |
+| `direction` | `HERDR_SUBAGENT_DIRECTION` | `down` | `down` = stacked below the main pane; `right` = columns beside it |
+| `ratio` | `HERDR_SUBAGENT_RATIO` | `0.4` | Main pane's share of the first split (`0.1`–`0.9`); subagents share the rest evenly |
+| `maxStack` | `HERDR_SUBAGENT_MAX_STACK` | `2` | Subagent panes in the main tab; more go to overflow |
+| `overflow` | `HERDR_SUBAGENT_OVERFLOW` | `group` | `group` = extra subagents share a "subagents" tab; `tab` = one tab each |
+| `overflowMaxStack` | `HERDR_SUBAGENT_OVERFLOW_MAX_STACK` | `4` | Panes per shared tab before another is opened |
+| `lifecycle` | `HERDR_SUBAGENT_LIFECYCLE` | `close_on_done` | `close_on_done` closes finished panes; `keep` leaves them open |
+| `closeDelay` | `HERDR_SUBAGENT_CLOSE_DELAY` | `10` | Seconds a finished pane stays open; `0` closes at once |
+| `failedCloseDelay` | `HERDR_SUBAGENT_FAILED_CLOSE_DELAY` | `120` | The same for failed subagents |
+| `maxPanes` | `HERDR_SUBAGENT_MAX_PANES` | `8` | Panes per orchestrator session, not counting ones about to close |
+| `include` | `HERDR_SUBAGENT_INCLUDE` | all | Only mirror these roles (`*` wildcard; comma-separated in the variable) |
+| `exclude` | `HERDR_SUBAGENT_EXCLUDE` | none | Never mirror these roles |
+| `notifications` | `HERDR_SUBAGENT_NOTIFICATIONS` | `failed` | `off`, `failed`, or `all` (also when a subagent needs input). Requires `[ui.toast] delivery` in Herdr's config, which is off by default |
+
+Environment only: `OPENCODE_SERVER` (passed as `--server <url>` in new panes) and `HERDR_BIN_PATH` (path to `herdr`).
+
+A finished pane stays open while it is focused, and closes early if a new subagent needs its place in the stack.
 
 Both placements are shown in the demos at the top of this page.
 
@@ -146,7 +171,7 @@ Both placements are shown in the demos at the top of this page.
 
 ## Troubleshooting
 
-The plugin logs every decision to `~/.local/share/herdr-subagent-panes/plugin.log`:
+The plugin logs every decision to `~/.local/share/herdr-subagent-panes/plugin.log` (rotated at 1 MB; task titles are not logged):
 
 ```bash
 tail -f ~/.local/share/herdr-subagent-panes/plugin.log
@@ -159,7 +184,7 @@ tail -f ~/.local/share/herdr-subagent-panes/plugin.log
 | `skip …: no Herdr pane found for parent session …` | The orchestrator's pane could not be resolved from `herdr pane list`; run OpenCode inside a Herdr pane and verify `herdr` is on PATH for the server process |
 | `active: …` but no pane on delegation | Check the log for `herdr exit …` lines — they include herdr's stderr. Verify `herdr` is on PATH in the server process (or set `HERDR_BIN_PATH`), and that `no Herdr pane found for parent session …` is not reported |
 | `Plugin must export a default definition with an id and an effect or setup function` | You are running an OpenCode version incompatible with this plugin version. OpenCode v2.4.4+ is required; update the plugin and restart opencode |
-| `session.created … parentID=none` only | Your prompt didn't cause a delegation — see the example prompts above |
+| `active: …` but no `child session …` line | Your prompt didn't cause a delegation — see the example prompts above |
 | Pane appears then instantly closes | The attach raced session creation; the plugin waits for readiness, but if it recurs please open an issue |
 
 ## The ecosystem
@@ -178,7 +203,7 @@ tail -f ~/.local/share/herdr-subagent-panes/plugin.log
 
 ```
 herdr-plugin.toml                    Herdr plugin manifest (build + register/unregister actions)
-packages/herdr-subagent-panes/       The OpenCode plugin (Bun + TypeScript)
+packages/herdr-subagent-panes/       The OpenCode plugin (Bun + TypeScript) and its tests
 scripts/register-opencode-plugin.mjs Adds/removes the plugin in opencode.json safely
 AGENTS.md                            Instructions for coding agents installing or operating this plugin
 PLAN.md                              Design notes and roadmap detail
